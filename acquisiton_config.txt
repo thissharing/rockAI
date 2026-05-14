@@ -1,0 +1,27 @@
+INDUSTRIAL_CAMERA_CONFIG = {
+    "sensor_mode":1,
+    "resolution": (1640, 1232),  
+    "framerate": 30,
+    "output_format":"RGB888",              
+    "exposure": {
+        "mode": "normal",         
+        "time_us": 24000      
+    },
+    "ae_enable":True,
+    "awb_mode": "auto",
+    "bit_depth":10,     
+    "buffer_count": 4          
+}
+
+HARDWARE_FAILURE_POLICY = {
+    "retry_attempts":3,
+    "max_retries": 3,           
+    "retry_delay": 2.0,
+    "fallback_resolution":(640,480),
+    "fallback_framerate":15,
+    "fallback_sensor_mode":0,
+    "fallback_modes": [
+        {"sensor_mode":2, "resolution":(1920,1080)},
+        {"sensor_mode":0, "resolution":(640,480)}
+        ]
+}

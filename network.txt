@@ -1,0 +1,75 @@
+# src/network.py
+import socket
+import json
+import zlib
+import time
+import cv2
+import logging
+
+class TCPClient:
+    def __init__(self, server_ip='192.168.1.100', port=8080, logger=None):
+        self.server_ip = server_ip
+        self.port = port
+        self.logger = logger or logging.getLogger(__name__)
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.connect_server()
+    
+    def connect_server(self, retries=3):
+        for i in range(retries):
+            try:
+                self.sock.connect((self.server_ip, self.port))
+                msg = f"Connected to {self.server_ip}:{self.port}"
+                print(msg)
+                if self.logger:
+                    self.logger.info(msg)
+                return True
+            except Exception as e:
+                msg = f"Connection attempt {i+1}/{retries} failed: {e}"
+                print(msg)
+                if self.logger:
+                    self.logger.warning(msg)
+                time.sleep(2)
+        return False
+    
+    def send_data(self, prediction, image):
+ 
+        if not isinstance(image, np.ndarray):
+            raise ValueError("Image must be a numpy array")
+        
+
+        packet = {
+            "timestamp": int(time.time()*1000),
+            "class_id": prediction['class_id'],
+            "confidence": round(prediction['confidence'], 4),
+            "image": self.compress_image(image)
+        }
+       
+        json_data = json.dumps(packet)
+        
+        crc = zlib.crc32(json_data.encode()) & 0xFFFFFFFF
+        verified_data = f"{json_data}|{crc:08x}"
+  
+        try:
+            self.sock.sendall(verified_data.encode())
+            ack = self.sock.recv(1024)
+            if ack.decode() != "ACK":
+                msg = "Server data verification failed!"
+                if self.logger:
+                    self.logger.warning(msg)
+                return False
+            return True
+        except Exception as e:
+            msg = f"Transmission error: {e}"
+            if self.logger:
+                self.logger.error(msg)
+   
+            if self.connect_server():
+                return self.send_data(prediction, image) 
+            return False
+    
+    def compress_image(self, img):
+
+        resized_img = cv2.resize(img, (640, 480))
+
+        _, buffer = cv2.imencode('.jpg', resized_img, [cv2.IMWRITE_JPEG_QUALITY, 75])
+        return buffer.tobytes().hex()

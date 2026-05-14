@@ -1,0 +1,6 @@
+NETWORK_CONFIG = {
+	'server_ip' : '192.168.173.25',
+	'server_port' : '8080',
+	'image_resolution' : (640,480),
+	'jpeg_quality' : 75
+}

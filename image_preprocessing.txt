@@ -1,0 +1,229 @@
+import cv2
+import numpy as np
+import logging
+from typing import Optional, Union, Dict
+
+class GeologicalPreprocessor:
+    
+    def __init__(self, config: Dict, logger: logging.Logger = None):
+        self.logger = logger or logging.getLogger(self.__class__.__name__)
+        self.config = config
+        self._init_acceleration()
+        self._validate_config()
+        self.logger.info("Preprocessor initialized")
+
+    def _init_acceleration(self):
+        self.use_opencl = False
+        try:
+            cv2.ocl.setUseOpenCL(True)
+            if cv2.ocl.haveOpenCL():
+                self.use_opencl = True
+                self.ocl_device = cv2.ocl.Device_getDefault()
+                self.logger.info(f"OpenCL: {self.ocl_device.name()}")
+            else:
+                self.logger.warning("OpenCL error , CPU begin")
+        except AttributeError:
+            self.logger.error("opencv != opencl")
+
+    def _validate_config(self):
+       
+        required_keys = {
+            'target_size': tuple,
+            'roi_detection': dict,
+            'denoise': dict,
+            'clahe': dict,
+            'edge_enhancement': dict
+        }
+        for key, val_type in required_keys.items():
+            if key not in self.config or not isinstance(self.config[key], val_type):
+                raise ValueError(f"Invalid config format for key: {key}")
+
+    def _roi_detection(self, frame: Union[cv2.UMat, np.ndarray]) -> Union[cv2.UMat, np.ndarray]:
+        
+        try:
+         
+            if isinstance(frame, cv2.UMat) and not self.use_opencl:
+                frame = frame.get()
+                
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            _, thresh = cv2.threshold(
+                gray,
+                self.config["roi_detection"].get("threshold", 127),
+                255,
+                cv2.THRESH_BINARY
+            )
+            
+       
+            kernel_size = self.config["roi_detection"].get("morph_kernel", 5)
+            kernel = cv2.getStructuringElement(
+                cv2.MORPH_ELLIPSE, 
+                (kernel_size, kernel_size)
+            )
+            morph = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, kernel)
+            
+    
+            contours, _ = cv2.findContours(
+                morph,
+                cv2.RETR_EXTERNAL,
+                cv2.CHAIN_APPROX_SIMPLE
+            )
+            
+            if contours:
+                largest = max(contours, key=cv2.contourArea)
+                x, y, w, h = cv2.boundingRect(largest)
+                return frame[y:y+h, x:x+w]
+            return frame
+            
+        except Exception as e:
+            self.logger.error(f"ROI error: {str(e)}")
+            return frame
+
+    def _adaptive_resize(
+        self, 
+        frame: Union[cv2.UMat, np.ndarray]
+    ) -> Union[cv2.UMat, np.ndarray]:
+        try:
+            if isinstance(frame, cv2.UMat):
+                frame_np = frame.get()
+            else:
+                frame_np = frame
+
+            h, w = frame_np.shape[:2]
+            if h == 0 or w == 0:
+                self.logger.error("Invalid frame dimensions")
+                return frame  
+
+            target_h, target_w = self.config["target_size"]
+            if target_h <= 0 or target_w <= 0:
+                self.logger.error(f"Invalid target size: {self.config['target_size']}")
+                return frame
+
+       
+            scale = max(target_h / h, target_w / w)
+            new_w = int(w * scale)
+            new_h = int(h * scale)
+
+            resized = cv2.resize(frame_np, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+        
+            if resized.shape[0] < target_h or resized.shape[1] < target_w:
+                self.logger.error(
+                    f"Resized size {resized.shape[:2]} smaller than target {target_h}x{target_w}, "
+                    "fallback to padding"
+                )
+                canvas = np.zeros((target_h, target_w, 3), dtype=resized.dtype)
+                y_start = (target_h - resized.shape[0]) // 2
+                x_start = (target_w - resized.shape[1]) // 2
+                canvas[y_start:y_start+resized.shape[0], x_start:x_start+resized.shape[1]] = resized
+                result = canvas
+            else:
+                y_start = (resized.shape[0] - target_h) // 2
+                x_start = (resized.shape[1] - target_w) // 2
+                result = resized[y_start:y_start+target_h, x_start:x_start+target_w]
+
+            return cv2.UMat(result) if isinstance(frame, cv2.UMat) else result
+
+        except Exception as e:
+            self.logger.error(f"Adaptive resize failed: {str(e)}", exc_info=True)
+            return frame
+
+    def _enhance_contrast(self, frame: Union[cv2.UMat, np.ndarray]) -> Union[cv2.UMat, np.ndarray]:
+   
+        try:
+            if not self.config["clahe"].get("enable", False):
+                return frame
+            frame_np = frame.get() if isinstance(frame, cv2.UMat) else frame
+            clip_limit = max(1.0, min(float(self.config["clahe"].get("clip_limit", 2.0)), 10.0))
+            tile_grid = self.config["clahe"].get("tile_grid", (8, 8))
+            if isinstance(tile_grid, int):
+                tile_grid = (tile_grid, tile_grid)
+            elif isinstance(tile_grid, (list, tuple)) and len(tile_grid) >= 2:
+                tile_grid = tuple(map(int, tile_grid[:2]))
+            else:
+                tile_grid = (8, 8)
+                self.logger.warning(f"Invalid tile_grid format, using default {tile_grid}")
+            lab = cv2.cvtColor(frame_np, cv2.COLOR_RGB2LAB)
+            l, a, b = cv2.split(lab)
+        
+            clahe = cv2.createCLAHE(
+                clipLimit=clip_limit,
+                tileGridSize=tile_grid
+            )
+            l_clahe = clahe.apply(l)
+            lab_eq = cv2.merge((l_clahe, a, b))
+            result = cv2.cvtColor(lab_eq, cv2.COLOR_LAB2RGB)
+            return cv2.UMat(result) if isinstance(frame, cv2.UMat) else result
+
+        except Exception as e:
+            self.logger.error(f"duibiduzengqiangshibai: {str(e)}", exc_info=True)
+            return frame
+
+    def _denoise(self, frame: Union[cv2.UMat, np.ndarray]) -> Union[cv2.UMat, np.ndarray]:
+ 
+        try:
+            if not self.config["denoise"].get("enable", False):
+                return frame
+            if frame is None or frame.size == 0:
+                self.logger.warning("denoise zero")
+                return frame
+            ksize = int(self.config["denoise"].get("kernel_size", 3))
+            ksize = max(3, min(ksize, 21))  
+            ksize = ksize + 1 if ksize % 2 == 0 else ksize
+        
+            frame_np = frame.get() if isinstance(frame, cv2.UMat) else frame
+            if frame_np.ndim not in (2, 3) or (frame_np.ndim == 3 and frame_np.shape[2] not in (1, 3)):
+                self.logger.error("unsupported")
+                return frame
+            denoised = cv2.medianBlur(frame_np, ksize)
+            return cv2.UMat(denoised) if isinstance(frame, cv2.UMat) else denoised
+        except Exception as e:
+            self.logger.error(f"jiangzaochulishiabi : {str(e)}", exc_info=True)
+            return frame
+
+    def _enhance_edges(self, frame: Union[cv2.UMat, np.ndarray]) -> Union[cv2.UMat, np.ndarray]:
+       
+        if self.config["edge_enhancement"]["enable"]:
+            intensity = self.config["edge_enhancement"].get("intensity", 0.5)
+            kernel = np.array([
+                [-1, -1, -1],
+                [-1, 9 + 7 * intensity, -1],
+                [-1, -1, -1]
+            ], dtype=np.float32)
+            
+        
+            kernel /= kernel.sum()
+            return cv2.filter2D(frame, -1, kernel)
+        return frame
+
+    def process(self, frame: Union[cv2.UMat, np.ndarray]) -> Optional[np.ndarray]:
+      
+        try:
+            if frame is None or frame.size == 0:
+                self.logger.warning("frame error")
+                return None
+
+
+            roi_frame = self._roi_detection(frame)
+            
+   
+            rgb_frame = cv2.cvtColor(roi_frame, cv2.COLOR_BGR2RGB)
+            
+
+            resized = self._adaptive_resize(rgb_frame)
+            
+    
+            denoised = self._denoise(resized)
+            
+        
+            contrast_enhanced = self._enhance_contrast(denoised)
+            
+
+            final_frame = self._enhance_edges(contrast_enhanced)
+            
+          
+            tensor = final_frame.astype(np.float32) / 255.0
+            return np.expand_dims(tensor, axis=0)
+            
+        except Exception as e:
+            self.logger.error(f"propress error: {str(e)}", exc_info=True)
+            return None
+

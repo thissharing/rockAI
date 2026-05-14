@@ -1,0 +1,104 @@
+import logging
+import time
+import cv2
+from picamera2 import Picamera2
+from typing import Dict, Tuple
+
+class IndustrialCamera:
+    """Industrial-grade camera controller for Raspberry Pi"""
+    
+    def __init__(self, config: Dict,logger:logging.Logger):
+        """Initialize camera with configuration
+        
+        Args:
+            config: Dictionary containing camera parameters
+        """
+        self.logger = logger.getChild("Camera")
+        self.config = config
+        self.camera = None
+        self._validate_config()
+        self.current_resolution = (0, 0)
+        self._initialize_hardware()
+
+    def _validate_config(self) -> None:
+        """Validate configuration parameters"""
+        current_resolution = self.config.get("resolution")
+        if not isinstance(current_resolution, tuple) or len(current_resolution) != 2:
+            raise ValueError("Resolution must be a (width, height) tuple")
+            
+        if not isinstance(self.config.get("framerate"), int):
+            raise TypeError("Framerate must be an integer")
+            
+        self.logger.debug("Configuration validation passed")
+
+    def _initialize_hardware(self) -> None:
+        """Initialize camera hardware connection"""
+        try:
+            self.camera = Picamera2()
+            video_config = self.camera.create_video_configuration(
+                main={"size": self.config["resolution"], "format": "RGB888"},
+                controls={"FrameRate": self.config["framerate"]}
+            )
+            self.camera.configure(video_config)
+            self.logger.info("Camera hardware initialized successfully")
+        except OSError as e:
+            self.logger.critical("Hardware communication failure")
+            self._handle_dependencies(e)
+            raise RuntimeError("Camera hardware not detected") from e
+
+    def _handle_dependencies(self, error: Exception) -> None:
+        """Handle missing dependencies"""
+        if "libcamera" in str(error):
+            self.logger.error("Missing critical dependencies. Install with:")
+            self.logger.error("sudo apt install python3-libcamera python3-libcamera-apps")
+        elif "No device found" in str(error):
+            self.logger.error("Camera not detected. Check:")
+            self.logger.error("1. CSI cable connection")
+            self.logger.error("2. Camera enablement in raspi-config")
+            self.logger.error("3. Overlay in /boot/config.txt")
+
+    def start_acquisition(self) -> None:
+        """Start image acquisition stream"""
+        self.camera.start()
+        time.sleep(2)  # Allow sensor stabilization
+        self.logger.info("Imaging pipeline activated")
+
+    def capture_frame(self) -> cv2.UMat:
+        """Capture a single video frame
+        
+        Returns:
+            cv2.UMat: Captured frame in BGR format
+        """
+        try:
+            rgb_frame = self.camera.capture_array("main")
+            return cv2.cvtColor(rgb_frame, cv2.COLOR_RGB2BGR)
+        except Exception as e:
+            self.logger.error("Frame capture failed: %s", str(e))
+            raise
+    def activate_fallback_mode(self, policy):
+        self.logger.warning(f"fallback beginning: {policy}")
+        try:
+            self.camera.stop()
+            config = self.camera.create_video_configuration(
+                main={
+                    "size": tuple(policy['fallback_resolution']),
+                    "format": "RGB888"
+                },
+                controls={
+                    "FrameRate": policy['fallback_framerate']
+                }
+            )
+            self.camera.configure(config)
+            self.camera.start()
+            self.logger.info(f"jiangzhifenbianlv: {policy['fallback_resolution']}")
+        except Exception as e:
+            self.logger.critical("ready closing")
+            self.shutdown()
+            raise 
+            
+    def shutdown(self) -> None:
+        """Safely terminate camera connection"""
+        if self.camera is not None:
+            self.camera.stop()
+            self.logger.info("Camera shutdown completed")
+    graceful_shutdown = shutdown

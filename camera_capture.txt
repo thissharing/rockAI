@@ -1,0 +1,100 @@
+import logging
+import time
+from typing import Dict, Optional, Union
+from picamera2 import Picamera2, Preview
+import cv2
+from configs.acquisition_config import HARDWARE_FAILURE_POLICY
+class IndustrialCamera:
+    
+    def __init__(self, config: Dict, logger: logging.Logger = None):
+        self.logger = logger or logging.getLogger(self.__class__.__name__)
+        self.config = config
+        self.camera = None
+        self._validate_config()
+        self._init_hardware()
+
+    def _validate_config(self) -> None:
+        required_keys = {"resolution", "framerate", "sensor_mode"}
+        if missing := required_keys - self.config.keys():
+            raise KeyError(f"Missing required config keys: {missing}")
+        
+        if not isinstance(self.config["resolution"], tuple) or len(self.config["resolution"]) != 2:
+            raise ValueError("Resolution must be (width, height) tuple")
+        
+        self.logger.debug("Camera config validation passed")
+
+    def _init_hardware(self) -> None:
+        if self.camera is not None:
+            self.camera.close()
+            del self.camera
+            self.camera = None
+            time.sleep(1.0)
+        for retry in range(HARDWARE_FAILURE_POLICY["max_retries"]):
+            try:
+                self.camera = Picamera2()
+                self._configure_sensor()
+                self.logger.info(f"Camera initialized (attempt {retry+1})")
+                return
+            except Exception as e:
+                self.logger.error(f"Init failed (attempt {retry+1}): {str(e)}")
+                time.sleep(HARDWARE_FAILURE_POLICY["retry_delay"])
+                if retry == HARDWARE_FAILURE_POLICY["max_retries"] - 1:
+                    self._activate_fallback_mode()
+                    raise RuntimeError("Camera hardware initialization failed") from e
+
+    def _configure_sensor(self) -> None:
+        video_config = self.camera.create_video_configuration(
+            main={
+                "size": self.config["resolution"],
+                "format": "RGB888",
+            },
+            controls={
+                "FrameRate": self.config["framerate"],
+                "AwbMode": self.config["awb_mode"],
+                "ExposureTime": self.config["exposure"]["time_us"],
+                "AnalogueGain": 1.0
+            },
+            sensor={
+                "output_size": tuple(map(int,self.config["resolution"])),
+                "bit_depth": 10
+            }
+        )
+        self.camera.configure(video_config)
+        sensor_mode = int(self.config["sensor_mode"])
+        self.camera.set_controls({"SensorMode": sensor_mode})
+        time.sleep(1.5)
+
+    def _activate_fallback_mode(self) -> None:
+        self.logger.warning("Activating fallback mode")
+        self.config.update({
+        "resolution":HARDWARE_FAILURE_POLICY["fallback_resolution"],
+        "framerate":15,
+        "sensor_mode":0,
+        "bit_depth":8
+        })
+        self._init_hardware()
+
+    def start_acquisition(self) -> None:
+        self.camera.start()
+        time.sleep(1.5)  
+        self.logger.info("Industrial imaging pipeline activated")
+
+    def capture_frame(self) -> Optional[cv2.UMat]:
+        try:
+            rgb_array = self.camera.capture_array("main")
+            return cv2.cvtColor(rgb_array, cv2.COLOR_RGB2BGR)
+        except Exception as e:
+            self.logger.error(f"Frame capture error: {str(e)}", exc_info=True)
+            return None
+
+    def __enter__(self):
+        self.start_acquisition()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.shutdown()
+
+    def shutdown(self) -> None:
+        if self.camera is not None:
+            self.camera.stop()
+            self.logger.info("Camera subsystem shutdown completed")

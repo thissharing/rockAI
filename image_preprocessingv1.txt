@@ -1,0 +1,100 @@
+import cv2
+import numpy as np
+import logging
+from typing import Optional, Union, Dict
+
+class GeologicalPreprocessor:
+    
+    def __init__(self, config: Dict, logger: logging.Logger = None):
+        self.logger = logger or logging.getLogger(self.__class__.__name__)
+        self.config = config
+        self._init_acceleration()
+        self._compile_kernels()
+        self.logger.info("Preprocessor initialized")
+
+    def _init_acceleration(self):
+        cv2.ocl.setUseOpenCL(True)
+        if not cv2.ocl.haveOpenCL():
+            self.logger.warning("OpenCL acceleration unavailable")
+        self.ocl_device = cv2.ocl.Device_getDefault()
+        self.logger.info(f"Using OpenCL device: {self.ocl_device.name()}")
+
+    def _compile_kernels(self):
+        self.roi_kernel = cv2.ocl.Kernel("""
+            __kernel void detect_core(__global const uchar* src, __global uchar* dst,
+                                     int width, int height, int threshold) {
+                int x = get_global_id(0);
+                int y = get_global_id(1);
+            }
+        """, "detect_core")
+
+    def _gpu_roi_detection(self, frame: cv2.UMat) -> cv2.UMat:
+        try:
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            thresh = cv2.threshold(gray, 
+                                 self.config["roi_detection"]["threshold"],
+                                 255, cv2.THRESH_BINARY)
+            morph = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE,
+                                   np.ones((self.config["roi_detection"]["morph_kernel"],)*2))
+            contours = cv2.findContours(morph, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            if contours:
+                largest = max(contours, key=cv2.contourArea)
+                x,y,w,h = cv2.boundingRect(largest)
+                return frame[y:y+h, x:x+w]
+            return frame
+        except Exception as e:
+            self.logger.error(f"GPU ROI detection failed: {str(e)}")
+            return frame
+
+    def _adaptive_resize(self, frame: cv2.UMat) -> cv2.UMat:
+        h, w = frame.shape[:2]
+        target_h, target_w = self.config["target_size"]
+        scale = min(target_h/h, target_w/w)
+        resized = cv2.resize(frame, (int(w*scale), int(h*scale)))
+        y_start = (resized.shape[0]-target_h)//2
+        x_start = (resized.shape[1]-target_w)//2
+        return resized[y_start:y_start+target_h, x_start:x_start+target_w]
+
+    def process(self, frame: Union[cv2.UMat, np.ndarray]) -> Optional[np.ndarray]:
+        try:
+            if frame is None or frame.size == 0:
+                self.logger.warning("Invalid input frame")
+                return None
+
+            gpu_frame = frame if isinstance(frame, cv2.UMat) else cv2.UMat(frame)
+            
+            roi_frame = self._gpu_roi_detection(gpu_frame)
+            
+            rgb_frame = cv2.cvtColor(roi_frame, cv2.COLOR_BGR2RGB)
+            
+            resized = self._adaptive_resize(rgb_frame)
+            
+            if self.config["denoise"]["enable"]:
+                denoised = cv2.medianBlur(resized, self.config["denoise"]["kernel_size"])
+            else:
+                denoised = resized
+            
+            if self.config["clahe"]["enable"]:
+                lab = cv2.cvtColor(denoised, cv2.COLOR_RGB2LAB)
+                l, a, b = cv2.split(lab)
+                clahe = cv2.createCLAHE(
+                    clipLimit=self.config["clahe"]["clip_limit"],
+                    tileGridSize=self.config["clahe"]["tile_grid"])
+                l_clahe = clahe.apply(l)
+                lab_eq = cv2.merge((l_clahe, a, b))
+                denoised = cv2.cvtColor(lab_eq, cv2.COLOR_LAB2RGB)
+            
+            if self.config["edge_enhancement"]["enable"]:
+                kernel = np.array([[-1,-1,-1],
+                                 [-1, 9+7*self.config["edge_enhancement"]["intensity"],-1],
+                                 [-1,-1,-1]], dtype=np.float32)
+                enhanced = cv2.filter2D(denoised, -1, kernel)
+                denoised = cv2.addWeighted(denoised, 0.7, enhanced, 0.3, 0)
+            
+            tensor = denoised.get().astype(np.float32) / 255.0
+            return np.expand_dims(tensor, axis=0)
+            
+        except Exception as e:
+            self.logger.error(f"Processing failed: {str(e)}", exc_info=True)
+            return None
+修改预处理代码

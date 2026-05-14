@@ -1,0 +1,22 @@
+
+GEOLOGICAL_PREPROCESS_CONFIG = {
+    "target_size": (224, 224),       
+    "keep_aspect_ratio": True,       
+    "denoise": {
+        "enable": True,          
+        "kernel_size": 3        
+    },
+    "clahe": {
+        "enable": True,       
+        "clip_limit": 2.0,       
+        "tile_grid": (8, 8)    
+    },
+    "edge_enhancement": {
+        "enable": True,        
+        "intensity": 0.5          
+    },
+    "roi_detection": {
+        "threshold": 127,         
+        "morph_kernel": 5        
+    }
+}

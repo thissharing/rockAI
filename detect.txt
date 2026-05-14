@@ -1,0 +1,6 @@
+from picamera2 import Picamera2
+with Picamera2() as cam:
+	sensor_modes = cam.sensor_modes
+	print("Supported Sensor Modes:")
+	for i, mode in enumerate(sensor_modes):
+		print(f"[Mode{i}]{mode['size']} {mode['format']}{mode['fps']}fps")

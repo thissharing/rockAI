@@ -1,0 +1,15 @@
+import os
+MODEL_CONFIG = {
+    "model_path": '/home/www/rock_analysis/models/model_quant.tflite',
+    "num_threads": 4,           
+    "class_names": [
+        "Basalt", 
+        "Coal", 
+        "Granite",
+        "Limestone",
+	"Marble", 
+        "Quartzite",
+        "Sandstone"
+    ],
+    "confidence_threshold": 0.8
+}
